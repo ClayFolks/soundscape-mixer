@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "Soundscape Mixer",
+    "slug": "soundscape-mixer",
+    "version": "1.0.0",
+    "description": "Ambient focus studio with layered sound mixes, curated presets, a Pomodoro timer, and shareable mix links. Made by Farbod Yekta.",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0b1026"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.clayfolks.soundscapemixer"
+    },
+    "android": {
+      "package": "com.clayfolks.soundscapemixer",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#0b1026"
+      }
+    },
+    "web": {
+      "favicon": "./assets/icon.png"
+    }
+  }
+}

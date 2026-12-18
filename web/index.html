@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <!-- Made by Farbod Yekta. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0b1026">
+  <meta name="description" content="Web Audio focus studio that layers synthesized rain, fireplace, ocean surf, café murmur, vinyl hiss, and brown and pink noise, with presets, a Pomodoro timer, a visualizer, and shareable mix links.">
+  <title>Soundscape Mixer — Ambient Sound &amp; Focus Studio</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <img src="icons/icon.svg" alt="" class="brand-icon" width="44" height="44">
+        <div>
+          <h1 class="brand-title">Soundscape Mixer</h1>
+          <p class="brand-sub">Layer synthesized ambient sounds for focus, reading, and sleep.</p>
+        </div>
+      </div>
+      <div class="header-cluster">
+        <span id="data-badge" class="data-badge" title="Where the sound and preset data are loaded from">Loading data…</span>
+        <button id="play-toggle" class="btn btn-primary play-btn" type="button" aria-pressed="false">
+          <span class="play-icon" aria-hidden="true">▶</span> <span id="play-label">Play mix</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container layout">
+    <section class="card stage" aria-labelledby="stage-title">
+      <div class="stage-head">
+        <div>
+          <h2 id="stage-title">Master Visualizer</h2>
+          <p id="mix-summary" class="muted">Silent</p>
+        </div>
+        <div class="stage-actions">
+          <button id="share-btn" class="btn" type="button">🔗 Copy mix link</button>
+          <button id="save-btn" class="btn" type="button">💾 Save mix</button>
+          <button id="clear-btn" class="btn btn-ghost" type="button">Clear</button>
+        </div>
+      </div>
+      <canvas id="visualizer" class="visualizer" width="960" height="260" aria-label="Live frequency spectrum and waveform of the mix" role="img"></canvas>
+      <div id="balance" class="balance" aria-label="Mix balance"></div>
+      <div class="master-row">
+        <label for="master-volume">Master volume</label>
+        <input id="master-volume" type="range" min="0" max="100" value="80">
+        <output id="master-value" for="master-volume">80%</output>
+        <label for="sleep-timer">Sleep timer</label>
+        <select id="sleep-timer">
+          <option value="0">Off</option>
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="45">45 min</option>
+          <option value="60">60 min</option>
+        </select>
+        <span id="sleep-status" class="muted small"></span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="presets-title">
+      <div class="section-head">
+        <h2 id="presets-title">Focus Presets</h2>
+        <p class="muted small">Curated mixes. Tap one to load it, then tweak any layer.</p>
+      </div>
+      <div id="presets" class="preset-grid"></div>
+      <div id="saved" class="saved-wrap" hidden>
+        <h3 class="subhead">Your saved mixes</h3>
+        <ul id="saved-list" class="saved-list"></ul>
+      </div>
+    </section>
+
+    <div class="two-col">
+      <section class="card" aria-labelledby="layers-title">
+        <div class="section-head">
+          <h2 id="layers-title">Sound Layers</h2>
+          <p class="muted small">Every sound is generated live in your browser with the Web Audio API. No audio files.</p>
+        </div>
+        <div id="layers" class="layers"></div>
+      </section>
+
+      <aside class="card timer-card" aria-labelledby="timer-title">
+        <div class="section-head">
+          <h2 id="timer-title">Pomodoro Focus Timer</h2>
+          <p class="muted small">Every 4th focus session earns a long break.</p>
+        </div>
+        <div class="mode-tabs" id="mode-tabs" role="tablist"></div>
+        <div class="timer-ring-wrap">
+          <svg class="timer-ring" viewBox="0 0 200 200" aria-hidden="true">
+            <circle class="ring-bg" cx="100" cy="100" r="88"></circle>
+            <circle id="ring-fg" class="ring-fg" cx="100" cy="100" r="88"></circle>
+          </svg>
+          <div class="timer-center">
+            <div id="timer-clock" class="timer-clock">25:00</div>
+            <div id="timer-mode" class="timer-mode muted">Focus</div>
+          </div>
+        </div>
+        <div class="timer-actions">
+          <button id="timer-toggle" class="btn btn-primary" type="button">Start</button>
+          <button id="timer-reset" class="btn" type="button">Reset</button>
+          <button id="timer-skip" class="btn btn-ghost" type="button">Skip</button>
+        </div>
+        <div class="sessions">
+          <span class="muted small">Focus sessions today</span>
+          <div id="session-dots" class="session-dots" aria-live="polite"></div>
+        </div>
+        <details class="durations">
+          <summary>Adjust durations</summary>
+          <div id="duration-inputs" class="duration-grid"></div>
+        </details>
+        <label class="check"><input id="auto-sound" type="checkbox" checked> Start the mix with focus sessions and pause it on breaks</label>
+      </aside>
+    </div>
+
+    <section class="card" aria-labelledby="about-title">
+      <h2 id="about-title">How the sounds are made</h2>
+      <div id="sound-notes" class="notes-grid"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>Soundscape Mixer · ClayFolks · MIT License</span>
+      <span>All audio is synthesized on your device. Mixes and timers stay in your browser.</span>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

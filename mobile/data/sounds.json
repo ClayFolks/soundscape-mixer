@@ -1,0 +1,72 @@
+[
+  {
+    "id": "rain",
+    "name": "Rain",
+    "icon": "🌧️",
+    "color": "#60a5fa",
+    "description": "Steady rainfall on a window, with soft droplets layered over a filtered hiss.",
+    "synthesis": "Pink noise through a band-pass filter plus randomized droplet plinks.",
+    "filter": { "type": "lowpass", "label": "Brightness", "minHz": 400, "maxHz": 9000 },
+    "defaults": { "volume": 65, "tone": 55 }
+  },
+  {
+    "id": "fireplace",
+    "name": "Fireplace",
+    "icon": "🔥",
+    "color": "#fb923c",
+    "description": "A low, warm rumble of burning logs punctuated by random crackles and pops.",
+    "synthesis": "Brown-noise rumble through a low-pass filter plus randomized crackle bursts.",
+    "filter": { "type": "lowpass", "label": "Warmth", "minHz": 150, "maxHz": 4000 },
+    "defaults": { "volume": 55, "tone": 40 }
+  },
+  {
+    "id": "ocean",
+    "name": "Ocean Surf",
+    "icon": "🌊",
+    "color": "#2dd4bf",
+    "description": "Slow rolling waves that swell and recede on a gentle rhythm.",
+    "synthesis": "Brown noise shaped by two slow low-frequency oscillators that sweep volume and filter.",
+    "filter": { "type": "lowpass", "label": "Distance", "minHz": 200, "maxHz": 5000 },
+    "defaults": { "volume": 60, "tone": 45 }
+  },
+  {
+    "id": "cafe",
+    "name": "Café Murmur",
+    "icon": "☕",
+    "color": "#fbbf24",
+    "description": "The soft, indistinct chatter of a busy coffee shop with occasional cup clinks.",
+    "synthesis": "Band-passed noise with fluttering amplitude modulation plus randomized cup clinks.",
+    "filter": { "type": "bandpass", "label": "Presence", "minHz": 300, "maxHz": 3500 },
+    "defaults": { "volume": 45, "tone": 50 }
+  },
+  {
+    "id": "vinyl",
+    "name": "Vinyl Hiss",
+    "icon": "💿",
+    "color": "#c084fc",
+    "description": "Warm record-player hiss with the pops and crackle of an old pressing.",
+    "synthesis": "High-passed noise hiss plus sparse random pops and a faint low hum.",
+    "filter": { "type": "highpass", "label": "Crispness", "minHz": 80, "maxHz": 6000 },
+    "defaults": { "volume": 40, "tone": 50 }
+  },
+  {
+    "id": "brown",
+    "name": "Brown Noise",
+    "icon": "🟤",
+    "color": "#a16207",
+    "description": "Deep, smooth noise with strong low frequencies, like a distant waterfall.",
+    "synthesis": "Integrated white noise (random walk), low-pass filtered.",
+    "filter": { "type": "lowpass", "label": "Depth", "minHz": 120, "maxHz": 8000 },
+    "defaults": { "volume": 50, "tone": 60 }
+  },
+  {
+    "id": "pink",
+    "name": "Pink Noise",
+    "icon": "🌸",
+    "color": "#f472b6",
+    "description": "Balanced noise with equal energy per octave, softer than white noise.",
+    "synthesis": "Paul Kellet refined pink-noise filter applied to white noise.",
+    "filter": { "type": "lowpass", "label": "Softness", "minHz": 500, "maxHz": 16000 },
+    "defaults": { "volume": 45, "tone": 65 }
+  }
+]

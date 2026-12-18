@@ -1,0 +1,94 @@
+[
+  {
+    "id": "rainy-cafe",
+    "name": "Rainy Café",
+    "icon": "☔",
+    "description": "Rain against the glass, a warm murmur of conversation, and a quiet fireplace.",
+    "tags": ["focus", "cozy"],
+    "mix": {
+      "rain": { "volume": 62, "tone": 50 },
+      "cafe": { "volume": 48, "tone": 45 },
+      "fireplace": { "volume": 30, "tone": 35 }
+    }
+  },
+  {
+    "id": "deep-focus",
+    "name": "Deep Focus",
+    "icon": "🎯",
+    "description": "Smooth brown noise with a light rain layer to mask distractions.",
+    "tags": ["focus", "study"],
+    "mix": {
+      "brown": { "volume": 70, "tone": 55 },
+      "rain": { "volume": 28, "tone": 45 }
+    }
+  },
+  {
+    "id": "cabin-night",
+    "name": "Cabin Night",
+    "icon": "🪵",
+    "description": "Crackling fireplace, soft rain outside, and gentle vinyl warmth.",
+    "tags": ["relax", "cozy"],
+    "mix": {
+      "fireplace": { "volume": 70, "tone": 45 },
+      "rain": { "volume": 35, "tone": 40 },
+      "vinyl": { "volume": 22, "tone": 40 }
+    }
+  },
+  {
+    "id": "seaside-reading",
+    "name": "Seaside Reading",
+    "icon": "📖",
+    "description": "Rolling surf with pink noise for long, calm reading sessions.",
+    "tags": ["reading", "relax"],
+    "mix": {
+      "ocean": { "volume": 68, "tone": 50 },
+      "pink": { "volume": 30, "tone": 60 }
+    }
+  },
+  {
+    "id": "lofi-study",
+    "name": "Lo-fi Study Room",
+    "icon": "🎧",
+    "description": "Vinyl crackle, café murmur, and rain for a late-night study vibe.",
+    "tags": ["study", "lofi"],
+    "mix": {
+      "vinyl": { "volume": 55, "tone": 55 },
+      "cafe": { "volume": 35, "tone": 50 },
+      "rain": { "volume": 40, "tone": 45 }
+    }
+  },
+  {
+    "id": "storm-shelter",
+    "name": "Storm Shelter",
+    "icon": "⛈️",
+    "description": "Heavy, bright rain over deep brown noise, like a storm outside a safe room.",
+    "tags": ["sleep", "relax"],
+    "mix": {
+      "rain": { "volume": 80, "tone": 70 },
+      "brown": { "volume": 45, "tone": 35 },
+      "ocean": { "volume": 25, "tone": 30 }
+    }
+  },
+  {
+    "id": "sleep-drift",
+    "name": "Sleep Drift",
+    "icon": "🌙",
+    "description": "Dark, low brown noise and distant surf to ease into sleep.",
+    "tags": ["sleep"],
+    "mix": {
+      "brown": { "volume": 60, "tone": 30 },
+      "ocean": { "volume": 40, "tone": 30 }
+    }
+  },
+  {
+    "id": "quiet-library",
+    "name": "Quiet Library",
+    "icon": "🏛️",
+    "description": "A faint pink-noise bed with soft vinyl texture for distraction-free work.",
+    "tags": ["focus", "study"],
+    "mix": {
+      "pink": { "volume": 50, "tone": 55 },
+      "vinyl": { "volume": 18, "tone": 35 }
+    }
+  }
+]

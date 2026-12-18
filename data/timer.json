@@ -1,0 +1,9 @@
+{
+  "modes": [
+    { "id": "focus", "label": "Focus", "minutes": 25 },
+    { "id": "short-break", "label": "Short Break", "minutes": 5 },
+    { "id": "long-break", "label": "Long Break", "minutes": 15 }
+  ],
+  "longBreakEvery": 4,
+  "limits": { "minMinutes": 1, "maxMinutes": 90 }
+}

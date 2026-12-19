@@ -18,6 +18,23 @@ import {
 } from "./mix.js";
 import { SoundscapeEngine } from "./audio.js";
 
+/* ---------- Free vs Pro ----------
+ * Free: Rain and Brown noise layers with volume sliders, Deep Focus preset, Storm Shelter preset (play only),
+ *       master volume, play/pause.
+ * Pro (license key): Fireplace, Ocean Surf, Café Murmur, Vinyl Hiss and Pink Noise, per-layer tone controls,
+ *       master visualizer, the other 6 presets, shareable mix links, saved mixes, Pomodoro timer, sleep timer.
+ */
+const FREE_LAYERS = new Set(["rain", "brown"]);
+const FREE_PRESETS = new Set(["deep-focus", "storm-shelter"]);
+const gate = window.ClayFolksGate;
+let pro = null;
+let presetFull = false; // a free-to-play preset is loaded untouched, so its Pro layers may play
+let fullMix = null; // mix as a Pro user would see it, kept while free so unlocking restores it
+let fullPresetId = null;
+function isPro() { return !!(pro && pro.isUnlocked()); }
+function unlock(feature) { if (pro) pro.requirePro(feature); }
+function pill() { return gate ? " " + gate.pill : " 🔒 Pro"; }
+
 const $ = (sel) => document.querySelector(sel);
 const STORE = {
   mix: "soundscape-mixer:mix",
@@ -103,36 +120,47 @@ function renderLayers() {
     const row = document.createElement("div");
     row.className = "layer";
     row.dataset.id = s.id;
+    if (!isPro() && !FREE_LAYERS.has(s.id)) {
+      row.classList.add("cf-layer-locked");
+      row.setAttribute("data-cf-locked", "1");
+      row.setAttribute("data-cf-feature", s.name);
+    }
     row.style.setProperty("--c", s.color);
     row.innerHTML = `
       <div class="layer-head">
         <span class="layer-icon" aria-hidden="true">${s.icon}</span>
-        <span class="layer-name">${s.name}<small>${s.description}</small></span>
+        <span class="layer-name">${s.name}${!isPro() && !FREE_LAYERS.has(s.id) ? pill() : ""}<small>${s.description}</small></span>
         <label class="switch"><input type="checkbox" data-role="on" aria-label="Toggle ${s.name}"><span></span></label>
       </div>
       <div class="layer-sliders">
         <label for="vol-${s.id}">Volume</label>
         <input id="vol-${s.id}" type="range" min="0" max="100" data-role="volume">
         <output data-role="vol-out"></output>
-        <label for="tone-${s.id}">${s.filter.label}</label>
+        <label for="tone-${s.id}"${isPro() ? "" : ' data-cf-locked="1" data-cf-feature="Tone controls"'}>${s.filter.label}${isPro() ? "" : pill()}</label>
         <input id="tone-${s.id}" type="range" min="0" max="100" data-role="tone">
-        <output data-role="tone-out"></output>
+        <output data-role="tone-out"${isPro() ? "" : ' data-cf-locked="1" data-cf-feature="Tone controls"'}></output>
       </div>`;
     root.appendChild(row);
 
     row.querySelector('[data-role="on"]').addEventListener("change", (e) => {
+      if (!isPro() && !FREE_LAYERS.has(s.id)) { unlock(s.name); syncLayers(); return; }
+      leavePreset();
       state.mix[s.id].on = e.target.checked;
       if (e.target.checked && state.mix[s.id].volume === 0) state.mix[s.id].volume = s.defaults.volume || 50;
       state.presetId = null;
       onMixChanged();
     });
     row.querySelector('[data-role="volume"]').addEventListener("input", (e) => {
+      if (!isPro() && !FREE_LAYERS.has(s.id)) { unlock(s.name); syncLayers(); return; }
+      leavePreset();
       state.mix[s.id].volume = Number(e.target.value);
       if (state.mix[s.id].volume > 0 && !state.mix[s.id].on) state.mix[s.id].on = true;
       state.presetId = null;
       onMixChanged();
     });
     row.querySelector('[data-role="tone"]').addEventListener("input", (e) => {
+      if (!isPro()) { unlock("Tone controls"); syncLayers(); return; }
+      leavePreset();
       state.mix[s.id].tone = Number(e.target.value);
       state.presetId = null;
       onMixChanged();
@@ -146,10 +174,14 @@ function syncLayers() {
     const m = state.mix[s.id];
     row.classList.toggle("on", m.on && m.volume > 0);
     row.querySelector('[data-role="on"]').checked = m.on;
+    const lockedLayer = !isPro() && !FREE_LAYERS.has(s.id);
+    row.querySelector('[data-role="on"]').disabled = lockedLayer;
     const vol = row.querySelector('[data-role="volume"]');
     const tone = row.querySelector('[data-role="tone"]');
     vol.value = m.volume;
     tone.value = m.tone;
+    vol.disabled = lockedLayer;
+    tone.disabled = !isPro();
     vol.style.setProperty("--fill", m.volume + "%");
     tone.style.setProperty("--fill", m.tone + "%");
     row.querySelector('[data-role="vol-out"]').textContent = m.volume + "%";
@@ -159,7 +191,11 @@ function syncLayers() {
 
 function applyToEngine() {
   if (!state.engine || !state.engine.ctx) return;
-  for (const s of state.sounds) state.engine.setChannel(s.id, state.mix[s.id]);
+  for (const s of state.sounds) {
+    const ch = state.mix[s.id];
+    if (!isPro() && !FREE_LAYERS.has(s.id) && !presetFull) state.engine.setChannel(s.id, { ...ch, on: false });
+    else state.engine.setChannel(s.id, ch);
+  }
 }
 
 function renderBalance() {
@@ -179,6 +215,13 @@ function renderBalance() {
 function renderPresets() {
   for (const btn of document.querySelectorAll(".preset")) {
     btn.classList.toggle("active", btn.dataset.id === state.presetId);
+    const locked = !isPro() && !FREE_PRESETS.has(btn.dataset.id);
+    btn.classList.toggle("cf-preset-locked", locked);
+    if (locked) btn.setAttribute("data-cf-locked", "1"); else btn.removeAttribute("data-cf-locked");
+    const t = btn.querySelector(".p-title");
+    const has = t && t.querySelector(".cf-lock-pill");
+    if (locked && t && !has) t.insertAdjacentHTML("beforeend", pill());
+    if (!locked && has) has.remove();
   }
 }
 
@@ -188,12 +231,40 @@ function updateHash() {
   history.replaceState(null, "", url);
 }
 
+// Editing a free-to-play preset turns off its Pro layers for free users.
+function leavePreset() {
+  if (!isPro() && presetFull) {
+    presetFull = false;
+    for (const s of state.sounds) if (!FREE_LAYERS.has(s.id)) state.mix[s.id].on = false;
+  }
+  fullMix = null;
+}
+
+// While locked, keep the full mix in memory and show/play only what the free tier allows.
+function holdFullMix() {
+  if (fullMix) return;
+  fullMix = JSON.parse(JSON.stringify(state.mix));
+  fullPresetId = state.presetId;
+}
+function applyFreeView() {
+  if (isPro() || presetFull) return;
+  let touched = false;
+  for (const s of state.sounds) if (!FREE_LAYERS.has(s.id) && state.mix[s.id] && state.mix[s.id].on) touched = true;
+  if (touched || (state.presetId && !FREE_PRESETS.has(state.presetId))) {
+    holdFullMix();
+    for (const s of state.sounds) if (!FREE_LAYERS.has(s.id)) state.mix[s.id].on = false;
+    if (state.presetId && !FREE_PRESETS.has(state.presetId)) state.presetId = null;
+  }
+}
+
 function onMixChanged() {
+  applyFreeView();
   syncLayers();
   renderBalance();
   renderPresets();
   applyToEngine();
-  saveJSON(STORE.mix, { mix: state.mix, presetId: state.presetId });
+  if (!fullMix || isPro()) saveJSON(STORE.mix, { mix: state.mix, presetId: state.presetId });
+  else saveJSON(STORE.mix, { mix: fullMix, presetId: fullPresetId });
   updateHash();
 }
 
@@ -209,7 +280,10 @@ function buildPresets() {
     const dots = Object.keys(p.mix).map((id) => `<i style="background:${byId.get(id) ? byId.get(id).color : "#fff"}"></i>`).join("");
     btn.innerHTML = `<span class="p-title"><span aria-hidden="true">${p.icon}</span>${p.name}</span><span class="p-desc">${p.description}</span><span class="p-dots">${dots}</span>`;
     btn.addEventListener("click", async () => {
+      if (!isPro() && !FREE_PRESETS.has(p.id)) { unlock(p.name); return; }
       state.mix = mixFromPreset(p, state.sounds);
+      presetFull = !isPro();
+      fullMix = null;
       state.presetId = p.id;
       onMixChanged();
       if (!state.engine.playing) await startPlayback();
@@ -533,6 +607,71 @@ function setSleepTimer(minutes) {
   }, 1000);
 }
 
+// Re-render everything when Pro is unlocked or cleared.
+function onProChange(unlocked) {
+  if (unlocked) {
+    if (fullMix) {
+      state.mix = normalizeMix(fullMix);
+      state.presetId = fullPresetId;
+      fullMix = null;
+    }
+    presetFull = false;
+  } else {
+    presetFull = false;
+    if (state.timer && state.timer.running) stopTimerLoop();
+    setSleepTimer(0);
+    $("#sleep-timer").value = "0";
+  }
+  renderLayers();
+  buildPresets();
+  renderSaved();
+  applyGating();
+  onMixChanged();
+  renderTimer();
+}
+
+// Show or hide lock pills and overlays for Pro-only controls.
+function applyGating() {
+  const locked = !isPro();
+  for (const id of ["share-btn", "save-btn"]) {
+    const b = $("#" + id);
+    if (gate) gate.markTab(b, locked);
+    if (locked) b.setAttribute("data-cf-locked", "1"); else b.removeAttribute("data-cf-locked");
+    b.setAttribute("data-cf-feature", id === "share-btn" ? "Shareable mix links" : "Saved mixes");
+  }
+  const sleep = $("#sleep-timer");
+  const sleepLabel = document.querySelector('label[for="sleep-timer"]');
+  if (gate && sleepLabel) gate.markTab(sleepLabel, locked);
+  sleep.setAttribute("aria-disabled", String(locked));
+
+  const canvas = $("#visualizer");
+  let vw = $("#viz-wrap");
+  if (!vw) {
+    vw = document.createElement("div");
+    vw.id = "viz-wrap";
+    vw.style.position = "relative";
+    canvas.parentNode.insertBefore(vw, canvas);
+    vw.appendChild(canvas);
+  }
+  if (gate) {
+    if (locked) gate.overlay(vw, "Master Visualizer", "Live frequency spectrum and waveform of your mix.");
+    else gate.removeOverlay(vw);
+  }
+  const stageTitle = $("#stage-title");
+  if (gate) gate.markTab(stageTitle, locked);
+
+  const timerCard = document.querySelector(".timer-card");
+  if (gate) {
+    if (locked) gate.overlay(timerCard, "Pomodoro Focus Timer", "Focus and break sessions with a progress ring and daily session count.");
+    else gate.removeOverlay(timerCard);
+  }
+  const savedWrap = $("#saved");
+  if (gate) {
+    if (locked && state.saved.length) gate.overlay(savedWrap, "Saved mixes", "Load and manage the mixes you saved.");
+    else gate.removeOverlay(savedWrap);
+  }
+}
+
 // -------------------------------------------------------------------- init
 
 async function init() {
@@ -568,6 +707,25 @@ async function init() {
 
   state.timer = createTimer(state.timerData, loadJSON(STORE.durations, null));
 
+  if (window.ClayFolksPro && window.ClayFolksProConfig) {
+    const cfg = window.ClayFolksProConfig;
+    pro = window.ClayFolksPro.init({
+      app: cfg.slug, buyAppUrl: cfg.buyAppUrl, buyAllUrl: cfg.buyAllUrl,
+      freeLabel: "Free · Rain & Brown noise",
+      onChange: function (st) { onProChange(st.unlocked); }
+    });
+  }
+  document.addEventListener("click", function (e) {
+    const el = e.target.closest && e.target.closest("[data-cf-locked]");
+    if (el && !isPro()) { e.preventDefault(); e.stopPropagation(); unlock(el.getAttribute("data-cf-feature") || "This"); }
+  }, true);
+  if (!isPro() && !fromHash && !(stored && stored.mix)) {
+    const df = state.presets.find((p) => p.id === "deep-focus");
+    if (df) { state.mix = mixFromPreset(df, state.sounds); state.presetId = df.id; presetFull = true; }
+  }
+  if (!isPro() && fromHash && state.presetId && FREE_PRESETS.has(state.presetId)) presetFull = true;
+  applyFreeView();
+
   renderLayers();
   buildPresets();
   buildNotes();
@@ -577,6 +735,7 @@ async function init() {
   $("#master-volume").value = state.master;
   $("#master-value").textContent = state.master + "%";
   $("#master-volume").style.setProperty("--fill", state.master + "%");
+  applyGating();
   onMixChanged();
   startVisualizer();
 
@@ -593,9 +752,13 @@ async function init() {
     saveJSON(STORE.master, state.master);
   });
 
-  $("#sleep-timer").addEventListener("change", (e) => setSleepTimer(Number(e.target.value)));
+  $("#sleep-timer").addEventListener("change", (e) => {
+    if (!isPro()) { e.target.value = "0"; unlock("Sleep timer"); return; }
+    setSleepTimer(Number(e.target.value));
+  });
 
   $("#share-btn").addEventListener("click", async () => {
+    if (!isPro()) { unlock("Shareable mix links"); return; }
     const hash = encodeMix(state.mix, state.presetId);
     if (!hash) { toast("Switch on at least one layer first."); return; }
     const link = location.origin + location.pathname + location.search + hash;
@@ -608,6 +771,7 @@ async function init() {
   });
 
   $("#save-btn").addEventListener("click", () => {
+    if (!isPro()) { unlock("Saved mixes"); return; }
     if (!activeSounds(state.mix).length) { toast("Switch on at least one layer first."); return; }
     const preset = state.presets.find((p) => p.id === state.presetId);
     const name = window.prompt("Name this mix:", preset ? preset.name + " (my tweak)" : "My mix " + (state.saved.length + 1));
@@ -621,6 +785,8 @@ async function init() {
   $("#clear-btn").addEventListener("click", () => {
     state.mix = emptyMix(state.sounds);
     state.presetId = null;
+    presetFull = false;
+    fullMix = null;
     onMixChanged();
   });
 
@@ -652,6 +818,9 @@ async function init() {
     if (decoded) {
       state.mix = decoded.mix;
       state.presetId = decoded.presetId;
+      presetFull = false;
+      fullMix = null;
+      applyFreeView();
       syncLayers();
       renderBalance();
       renderPresets();

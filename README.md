@@ -4,6 +4,33 @@ A Web Audio focus studio that layers synthesized rain, fireplace, ocean surf, ca
 
 **Live Demo:** [https://clayfolks.github.io/soundscape-mixer/](https://clayfolks.github.io/soundscape-mixer/)
 
+## Free vs. Pro
+
+The web app is free for its core features (about 25–29% of the features). A one-time license key unlocks the rest.
+
+**Free for everyone:**
+
+- 2 of 7 layers: Rain and Brown noise, with volume sliders
+- 2 of 8 presets: Deep Focus, plus one more preset you can play
+- Master volume, play/pause
+
+**Pro unlocks:**
+
+- Remaining 5 layers (Fireplace, Ocean Surf, Café Murmur, Vinyl Hiss, Pink Noise)
+- Per-layer tone controls
+- Master visualizer
+- Remaining 6 presets
+- Shareable mix links
+- Saved mixes
+- Pomodoro focus timer
+- Sleep timer
+
+- [$4.99 App Pro License](https://payhip.com/b/GjZU9)
+- [$19.99 ClayFolks All-Access Pass (All 12 Apps)](https://payhip.com/b/DQT94)
+
+To activate, click **Unlock Pro** in the app and paste the license key from your Payhip download PDF.
+The key is checked on your device, and Pro stays unlocked in that browser until you click **Clear / Lock**.
+
 ## Key Features
 
 - **Layered Sound Mixer:** Switch on any combination of 8 synthesized layers (Rain, Fireplace, Ocean Surf, Café Murmur, Vinyl Hiss, Brown Noise, Pink Noise, and more). Each layer has a volume slider and a tone control (brightness, warmth, distance, presence, crispness, or depth).

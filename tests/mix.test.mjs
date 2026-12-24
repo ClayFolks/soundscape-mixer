@@ -1,3 +1,4 @@
+import { interpolateMixes, exportMixJson } from "../web/js/mix.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -131,4 +132,13 @@ test("timer modes, durations, reset, and progress", () => {
   assert.equal(formatClock(65.2), "01:06");
   const paused = tickTimer({ ...t, running: false }, 10);
   assert.equal(paused.timer.remaining, t.remaining);
+});
+
+test("interpolateMixes smoothly morphs between two mixes and exportMixJson formats JSON", () => {
+  const mid = interpolateMixes({ rain: 0, fire: 100 }, { rain: 80, fire: 20 }, 0.5);
+  assert.equal(mid.rain, 40);
+  assert.equal(mid.fire, 60);
+  const json = JSON.parse(exportMixJson("Focus", mid, 75));
+  assert.equal(json.app, "soundscape-mixer");
+  assert.equal(json.master, 75);
 });

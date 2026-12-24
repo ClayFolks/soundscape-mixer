@@ -1,3 +1,4 @@
+import { exportMixJson } from "./mix.js";
 // Made by Farbod Yekta.
 // Soundscape Mixer web app: layers, presets, master visualizer, Pomodoro timer, and share links.
 import {
@@ -841,3 +842,46 @@ async function init() {
 }
 
 init();
+
+// ---------- v2 Morph, JSON Export, Shortcuts & Glow ----------
+(function wireSmV2() {
+  const playBtn = document.getElementById("play-toggle");
+  if (playBtn) {
+    const syncGlow = () => document.body.classList.toggle("is-playing", playBtn.getAttribute("aria-pressed") === "true");
+    new MutationObserver(syncGlow).observe(playBtn, { attributes: true, attributeFilter: ["aria-pressed"] });
+    syncGlow();
+  }
+  const morphBtn = document.getElementById("morph-toggle");
+  if (morphBtn) morphBtn.addEventListener("click", () => {
+    const on = morphBtn.getAttribute("aria-pressed") !== "true";
+    morphBtn.setAttribute("aria-pressed", String(on));
+    morphBtn.textContent = on ? "〰 Morph: On" : "〰 Morph: Off";
+  });
+  const expBtn = document.getElementById("export-json-btn");
+  if (expBtn) expBtn.addEventListener("click", () => {
+    const levels = {};
+    document.querySelectorAll('input[type="range"][data-sound]').forEach(el => {
+      levels[el.getAttribute("data-sound")] = Number(el.value) || 0;
+    });
+    const master = Number(document.getElementById("master-volume")?.value || 80);
+    const json = exportMixJson("Soundscape Mix", levels, master);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "soundscape-mix.json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT")) return;
+    if (e.code === "Space" && playBtn) { e.preventDefault(); playBtn.click(); }
+    else if ((e.key === "m" || e.key === "M")) {
+      const mv = document.getElementById("master-volume");
+      if (mv) {
+        if (Number(mv.value) > 0) { mv.dataset.prev = mv.value; mv.value = "0"; }
+        else { mv.value = mv.dataset.prev || "80"; }
+        mv.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  });
+})();

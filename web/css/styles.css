@@ -203,3 +203,10 @@ input[type="range"]::-moz-range-thumb {
   .preset-grid { grid-template-columns: 1fr 1fr; }
   .layer-sliders { grid-template-columns: 62px 1fr 40px; }
 }
+
+/* ---------- v2 Visual & Functional Upgrades ---------- */
+.topbar { position: sticky; top: 0; z-index: 30; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.stage { transition: box-shadow .35s ease, border-color .35s ease; }
+body.is-playing .stage { border-color: rgba(129, 140, 248, .55); box-shadow: 0 0 0 1px rgba(129,140,248,.22), 0 18px 42px rgba(79,70,229,.22); }
+#morph-toggle[aria-pressed="true"] { border-color: rgba(129,140,248,.65); background: rgba(99,102,241,.18); }
+kbd { padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.08); font-size: .74rem; }

@@ -179,3 +179,25 @@ export function timerProgress(timer) {
   const total = timer.durations[timer.mode] * 60;
   return total > 0 ? clamp(1 - timer.remaining / total, 0, 1) : 0;
 }
+
+export function interpolateMixes(fromLevels, toLevels, t) {
+  const clamped = Math.max(0, Math.min(1, Number(t) || 0));
+  const keys = new Set([...Object.keys(fromLevels || {}), ...Object.keys(toLevels || {})]);
+  const out = {};
+  for (const k of keys) {
+    const a = Number((fromLevels && fromLevels[k]) || 0);
+    const b = Number((toLevels && toLevels[k]) || 0);
+    out[k] = Math.round(a + (b - a) * clamped);
+  }
+  return out;
+}
+
+export function exportMixJson(name, levels, master) {
+  return JSON.stringify({
+    app: "soundscape-mixer",
+    name: String(name || "Custom Mix"),
+    master: Math.max(0, Math.min(100, Math.round(Number(master) || 80))),
+    levels: levels || {},
+    exportedAt: new Date().toISOString(),
+  }, null, 2);
+}

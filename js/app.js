@@ -1,887 +1,402 @@
-import { exportMixJson } from "./mix.js";
 // Made by Farbod Yekta.
-// Soundscape Mixer web app: layers, presets, master visualizer, Pomodoro timer, and share links.
-import {
-  activeSounds,
-  createTimer,
-  decodeMix,
-  describeMix,
-  emptyMix,
-  encodeMix,
-  formatClock,
-  mixBalance,
-  mixFromPreset,
-  resetTimer,
-  setDuration,
-  setMode,
-  tickTimer,
-  timerProgress,
-} from "./mix.js";
-import { SoundscapeEngine } from "./audio.js";
+// Acoustic Focus & Ambient Sound Engineering Console - UI controller.
+import * as C from "./console-core.js";
+import { ConsoleEngine } from "./console-engine.js";
 
-/* ---------- Free vs Pro ----------
- * Free: Rain and Brown noise layers with volume sliders, Deep Focus preset, Storm Shelter preset (play only),
- *       master volume, play/pause.
- * Pro (license key): Fireplace, Ocean Surf, Café Murmur, Vinyl Hiss and Pink Noise, per-layer tone controls,
- *       master visualizer, the other 6 presets, shareable mix links, saved mixes, Pomodoro timer, sleep timer.
- */
-const FREE_LAYERS = new Set(["rain", "brown"]);
-const FREE_PRESETS = new Set(["deep-focus", "storm-shelter"]);
-const gate = window.ClayFolksGate;
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const STORE = { mix: "ssm.mix.v3", scenes: "ssm.scenes.v3", session: "ssm.session.v3", theme: "ssm.theme", stats: "ssm.stats.v3" };
+
+function loadJSON(k, fb) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch { return fb; } }
+function saveJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+
 let pro = null;
-let presetFull = false; // a free-to-play preset is loaded untouched, so its Pro layers may play
-let fullMix = null; // mix as a Pro user would see it, kept while free so unlocking restores it
-let fullPresetId = null;
-function isPro() { return !!(pro && pro.isUnlocked()); }
-function unlock(feature) { if (pro) pro.requirePro(feature); }
-function pill() { return gate ? " " + gate.pill : " 🔒 Pro"; }
+const isPro = () => !!(pro && pro.isUnlocked());
+const engine = new ConsoleEngine();
 
-const $ = (sel) => document.querySelector(sel);
-const STORE = {
-  mix: "soundscape-mixer:mix",
-  saved: "soundscape-mixer:saved",
-  master: "soundscape-mixer:master",
-  sessions: "soundscape-mixer:sessions",
-  durations: "soundscape-mixer:durations",
+const S = {
+  mix: C.normalizeMix(loadJSON(STORE.mix, C.mixFromScene(C.SCENES[0]))),
+  sceneName: "Deep focus",
+  scenes: loadJSON(STORE.scenes, []),
+  session: C.createSession(loadJSON(STORE.session, C.DEFAULT_SESSION)),
+  view: "console",
+  eqChannel: "brown",
+  log: [],
+  today: loadJSON(STORE.stats, { date: "", count: 0 }),
+  lastTick: 0,
+  masterMuted: false,
 };
+if (!Array.isArray(S.scenes)) S.scenes = [];
+const todayKey = () => new Date().toLocaleDateString("en-CA");
+if (S.today.date !== todayKey()) S.today = { date: todayKey(), count: 0 };
 
-const state = {
-  sounds: [],
-  presets: [],
-  timerData: null,
-  mix: {},
-  presetId: null,
-  master: 80,
-  engine: null,
-  timer: null,
-  timerHandle: null,
-  saved: [],
-  sessionsToday: 0,
-  sleepEnd: 0,
-  sleepHandle: null,
-};
+let toastTimer;
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 2200); }
+const requirePro = (f) => { if (isPro()) return true; if (pro) pro.requirePro(f); return false; };
+const channelAllowed = (id) => isPro() || C.FREE_CHANNELS.includes(id);
+const allowedChannels = () => C.CHANNEL_IDS.filter(channelAllowed);
 
-function loadJSON(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-function saveJSON(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
-}
+function persist() { saveJSON(STORE.mix, S.mix); }
+function applyAudio() { engine.apply(S.masterMuted ? { ...S.mix, master: 0 } : S.mix, allowedChannels()); }
 
-let toastHandle;
-function toast(msg) {
-  const el = $("#toast");
-  el.textContent = msg;
-  el.classList.add("show");
-  clearTimeout(toastHandle);
-  toastHandle = setTimeout(() => el.classList.remove("show"), 2200);
-}
+/* ---------- channel strips ---------- */
+const pct = (v) => Math.round(v * 100) + "%";
+const panText = (p) => (Math.abs(p) < 0.005 ? "C" : p < 0 ? "L" + Math.round(-p * 100) : "R" + Math.round(p * 100));
 
-async function fetchJSON(path) {
-  const res = await fetch(path, { cache: "no-cache" });
-  if (!res.ok) throw new Error(path + " " + res.status);
-  return res.json();
-}
-
-async function loadData() {
-  const badge = $("#data-badge");
-  try {
-    const health = await fetch("./api/health", { cache: "no-store" });
-    if (health.ok && (health.headers.get("content-type") || "").includes("json")) {
-      const [sounds, presets, timerData] = await Promise.all([
-        fetchJSON("./api/sounds").then((b) => b.sounds),
-        fetchJSON("./api/presets").then((b) => b.presets),
-        fetchJSON("./api/timer"),
-      ]);
-      badge.textContent = "REST API data";
-      badge.classList.add("api");
-      return { sounds, presets, timerData };
-    }
-  } catch {}
-  const [sounds, presets, timerData] = await Promise.all([
-    fetchJSON("./data/sounds.json"),
-    fetchJSON("./data/presets.json"),
-    fetchJSON("./data/timer.json"),
-  ]);
-  badge.textContent = "Bundled JSON data";
-  return { sounds, presets, timerData };
-}
-
-// ------------------------------------------------------------------ layers
-
-function renderLayers() {
-  const root = $("#layers");
-  root.innerHTML = "";
-  for (const s of state.sounds) {
-    const row = document.createElement("div");
-    row.className = "layer";
-    row.dataset.id = s.id;
-    if (!isPro() && !FREE_LAYERS.has(s.id)) {
-      row.classList.add("cf-layer-locked");
-      row.setAttribute("data-cf-locked", "1");
-      row.setAttribute("data-cf-feature", s.name);
-    }
-    row.style.setProperty("--c", s.color);
-    row.innerHTML = `
-      <div class="layer-head">
-        <span class="layer-icon" aria-hidden="true">${s.icon}</span>
-        <span class="layer-name">${s.name}${!isPro() && !FREE_LAYERS.has(s.id) ? pill() : ""}<small>${s.description}</small></span>
-        <label class="switch"><input type="checkbox" data-role="on" aria-label="Toggle ${s.name}"><span></span></label>
+function renderStrips() {
+  const gains = C.effectiveGains(S.mix);
+  $("#strips").innerHTML = C.CHANNELS.map((ch) => {
+    const c = S.mix.channels[ch.id];
+    const locked = !channelAllowed(ch.id);
+    const silent = gains[ch.id] === 0;
+    return `<div class="strip${silent ? " silent" : ""}${locked ? " locked" : ""}" data-ch="${ch.id}">
+      <span class="ch-group">${esc(ch.group)}</span>
+      <span class="ch-name" title="${esc(ch.desc)}">${esc(ch.name)}${locked ? ' <span class="pro-tag">Pro</span>' : ""}</span>
+      <input class="fader" type="range" min="0" max="1" step="0.01" value="${c.level}" data-fader="${ch.id}" aria-label="${esc(ch.name)} level" ${locked ? "disabled" : ""}>
+      <output class="lvl mono">${pct(c.level)}</output>
+      <input class="pan" type="range" min="-1" max="1" step="0.01" value="${c.pan}" data-pan="${ch.id}" aria-label="${esc(ch.name)} pan" ${locked ? "disabled" : ""}>
+      <span class="pan-val mono">${panText(c.pan)}</span>
+      <div class="ms">
+        <button type="button" class="m" data-mute="${ch.id}" aria-pressed="${c.mute}" title="Mute" ${locked ? "disabled" : ""}>M</button>
+        <button type="button" class="s" data-solo="${ch.id}" aria-pressed="${c.solo}" title="Solo" ${locked ? "disabled" : ""}>S</button>
       </div>
-      <div class="layer-sliders">
-        <label for="vol-${s.id}">Volume</label>
-        <input id="vol-${s.id}" type="range" min="0" max="100" data-role="volume">
-        <output data-role="vol-out"></output>
-        <label for="tone-${s.id}"${isPro() ? "" : ' data-cf-locked="1" data-cf-feature="Tone controls"'}>${s.filter.label}${isPro() ? "" : pill()}</label>
-        <input id="tone-${s.id}" type="range" min="0" max="100" data-role="tone">
-        <output data-role="tone-out"${isPro() ? "" : ' data-cf-locked="1" data-cf-feature="Tone controls"'}></output>
-      </div>`;
-    root.appendChild(row);
+      <button type="button" class="eq-btn" data-eq="${ch.id}">EQ${isPro() ? "" : ' <span class="pro-tag">Pro</span>'}</button>
+    </div>`;
+  }).join("");
+  const active = C.CHANNEL_IDS.filter((id) => channelAllowed(id) && C.effectiveGains(S.mix)[id] > 0).length;
+  $("#activeCount").textContent = active + " active channel" + (active === 1 ? "" : "s") + (isPro() ? "" : " · 4 of 10 channels in Free");
+  $("#masterFader").value = S.mix.master;
+  $("#masterOut").textContent = pct(S.mix.master);
+}
 
-    row.querySelector('[data-role="on"]').addEventListener("change", (e) => {
-      if (!isPro() && !FREE_LAYERS.has(s.id)) { unlock(s.name); syncLayers(); return; }
-      leavePreset();
-      state.mix[s.id].on = e.target.checked;
-      if (e.target.checked && state.mix[s.id].volume === 0) state.mix[s.id].volume = s.defaults.volume || 50;
-      state.presetId = null;
-      onMixChanged();
+/* ---------- EQ view ---------- */
+function renderEq() {
+  const id = S.eqChannel;
+  const c = S.mix.channels[id];
+  $("#eqChannel").value = id;
+  $("#eqHpf").value = c.hpf; $("#eqHpfOut").textContent = Math.round(c.hpf) + " Hz";
+  $("#eqLpf").value = c.lpf; $("#eqLpfOut").textContent = Math.round(c.lpf) + " Hz";
+  $("#eqFreq").value = c.eqFreq; $("#eqFreqOut").textContent = Math.round(c.eqFreq) + " Hz";
+  $("#eqGain").value = c.eqGain; $("#eqGainOut").textContent = (c.eqGain > 0 ? "+" : "") + c.eqGain.toFixed(1) + " dB";
+  $("#eqQ").value = c.eqQ; $("#eqQOut").textContent = c.eqQ.toFixed(1);
+  $("#eqPan").value = c.pan; $("#eqPanOut").textContent = panText(c.pan);
+  const locked = !isPro();
+  $("#eqLock").hidden = !locked;
+  $("#eqGrid").hidden = locked;
+  $$("#eqGrid input, #eqReset").forEach((i) => { i.disabled = locked; });
+  $("#binCarrier").value = S.mix.binaural.carrier;
+  $("#binBeat").value = S.mix.binaural.beat;
+  $("#binRight").textContent = (S.mix.binaural.carrier + S.mix.binaural.beat).toFixed(1) + " Hz";
+  $$("#binauralCard input, #binauralCard [data-beat]").forEach((i) => { i.disabled = locked; });
+  if (!locked) drawEqCurve();
+}
+
+function drawEqCurve() {
+  const canvas = $("#eqCurve");
+  if (!engine.ctx) engine.ensure();
+  const c = S.mix.channels[S.eqChannel];
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const g = canvas.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const css = getComputedStyle(document.documentElement);
+  g.fillStyle = css.getPropertyValue("--bg"); g.fillRect(0, 0, W, H);
+  const N = 256;
+  const freqs = new Float32Array(N);
+  for (let i = 0; i < N; i++) freqs[i] = 20 * Math.pow(1000, i / (N - 1));
+  const mag = new Float32Array(N), ph = new Float32Array(N);
+  const total = new Float32Array(N).fill(1);
+  const mk = (type, f, q, gain) => { const b = engine.ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; if (gain != null) b.gain.value = gain; b.getFrequencyResponse(freqs, mag, ph); for (let i = 0; i < N; i++) total[i] *= mag[i]; };
+  mk("highpass", c.hpf, 0.707);
+  mk("lowpass", c.lpf, 0.707);
+  mk("peaking", c.eqFreq, c.eqQ, c.eqGain);
+  const left = 40, right = 10, top = 10, bottom = 24;
+  const x = (f) => left + (Math.log(f / 20) / Math.log(1000)) * (W - left - right);
+  const y = (db) => top + ((24 - db) / 48) * (H - top - bottom);
+  g.font = "10.5px ui-sans-serif, system-ui, sans-serif";
+  g.strokeStyle = css.getPropertyValue("--grid-line"); g.fillStyle = css.getPropertyValue("--muted");
+  for (const db of [-24, -12, 0, 12, 24]) { g.beginPath(); g.moveTo(left, y(db)); g.lineTo(W - right, y(db)); g.stroke(); g.textAlign = "right"; g.fillText((db > 0 ? "+" : "") + db, left - 6, y(db) + 3); }
+  for (const f of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) { g.beginPath(); g.moveTo(x(f), top); g.lineTo(x(f), H - bottom); g.stroke(); g.textAlign = "center"; g.fillText(f >= 1000 ? f / 1000 + "k" : String(f), x(f), H - 8); }
+  g.strokeStyle = css.getPropertyValue("--accent"); g.lineWidth = 2; g.beginPath();
+  for (let i = 0; i < N; i++) { const db = Math.max(-30, 20 * Math.log10(Math.max(1e-6, total[i]))); if (i === 0) g.moveTo(x(freqs[i]), y(db)); else g.lineTo(x(freqs[i]), y(db)); }
+  g.stroke();
+}
+
+/* ---------- spectrum & meters ---------- */
+let peakHoldL = 0, peakHoldR = 0;
+function drawSpectrum() {
+  const canvas = $("#spectrum");
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== Math.round(W * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+  const g = canvas.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const css = getComputedStyle(document.documentElement);
+  g.fillStyle = css.getPropertyValue("--bg"); g.fillRect(0, 0, W, H);
+  const left = 38, right = 8, top = 8, bottom = 22;
+  const x = (f) => left + (Math.log(Math.max(20, f) / 20) / Math.log(1000)) * (W - left - right);
+  const y = (db) => top + ((0 - db) / 100) * (H - top - bottom);
+  g.font = "10.5px ui-sans-serif, system-ui, sans-serif";
+  g.strokeStyle = css.getPropertyValue("--grid-line"); g.fillStyle = css.getPropertyValue("--muted"); g.lineWidth = 1;
+  for (const db of [0, -20, -40, -60, -80, -100]) { g.beginPath(); g.moveTo(left, y(db)); g.lineTo(W - right, y(db)); g.stroke(); g.textAlign = "right"; g.fillText(String(db), left - 6, y(db) + 3); }
+  for (const f of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) { if (x(f) > W - right) continue; g.beginPath(); g.moveTo(x(f), top); g.lineTo(x(f), H - bottom); g.stroke(); g.textAlign = "center"; g.fillText(f >= 1000 ? f / 1000 + "k" : String(f), x(f), H - 7); }
+  const data = engine.playing ? engine.spectrum() : null;
+  const sr = engine.sampleRate, fft = engine.fftSize;
+  g.beginPath();
+  let started = false;
+  const bins = data ? data.length : 0;
+  const points = [];
+  for (let k = 1; k < bins; k++) {
+    const f = (k * sr) / fft;
+    if (f < 20 || f > 20000) continue;
+    const db = -100 + (data[k] / 255) * 100;
+    points.push([x(f), y(db)]);
+  }
+  if (points.length) {
+    g.moveTo(points[0][0], H - bottom);
+    for (const [px, py] of points) g.lineTo(px, py);
+    g.lineTo(points[points.length - 1][0], H - bottom);
+    g.closePath();
+    g.fillStyle = css.getPropertyValue("--accent-soft"); g.fill();
+    g.strokeStyle = css.getPropertyValue("--accent"); g.lineWidth = 1.5; g.beginPath();
+    points.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py)));
+    g.stroke();
+  } else {
+    g.fillStyle = css.getPropertyValue("--muted"); g.textAlign = "center";
+    g.fillText(engine.playing ? "Analyzing…" : "Press Play to start the analyzer", (left + W - right) / 2, H / 2);
+  }
+}
+function drawMeters() {
+  const lv = engine.playing ? engine.levels() : { l: 0, r: 0, peakL: 0, peakR: 0 };
+  const pos = (amp) => Math.max(0, Math.min(1, (C.toDb(amp) + 60) / 60));
+  $("#meterL").style.width = pos(lv.l) * 100 + "%";
+  $("#meterR").style.width = pos(lv.r) * 100 + "%";
+  peakHoldL = Math.max(lv.peakL, peakHoldL * 0.96); peakHoldR = Math.max(lv.peakR, peakHoldR * 0.96);
+  $("#peakL").style.left = pos(peakHoldL) * 100 + "%";
+  $("#peakR").style.left = pos(peakHoldR) * 100 + "%";
+  const db = (a) => { const d = C.toDb(a); return d <= -60 ? "−∞" : d.toFixed(1); };
+  $("#dbL").textContent = db(lv.l); $("#dbR").textContent = db(lv.r);
+}
+
+/* ---------- session ---------- */
+function sessionEnvelope() {
+  const s = S.session;
+  if (!s.running && s.remaining === C.phaseDuration(s)) return 1;
+  if (!s.settings.autoSound) return 1;
+  if (s.phase !== "focus") return 0;
+  const dur = C.phaseDuration(s);
+  return C.fadeEnvelope(dur - s.remaining, dur, s.settings.fadeInSec, s.settings.fadeOutSec);
+}
+
+function logEvent(text) {
+  S.log.unshift({ time: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }), text });
+  if (S.log.length > 50) S.log.pop();
+}
+
+function renderSession() {
+  const s = S.session;
+  const clock = C.formatClock(s.remaining);
+  $("#sessionClock").textContent = clock; $("#miniClock").textContent = clock;
+  const label = C.PHASE_LABEL[s.phase];
+  $("#sessionPhaseBig").textContent = label + (s.running ? "" : " · paused");
+  $("#sessionPhase").textContent = label;
+  const dur = C.phaseDuration(s);
+  $("#sessionProgress").style.width = Math.min(100, ((dur - s.remaining) / dur) * 100) + "%";
+  $("#sessionToggle").textContent = s.running ? "Pause" : "Start";
+  $("#miniToggle").textContent = s.running ? "Pause session" : "Start session";
+  $("#sessionCycle").textContent = "Cycle " + s.cycle + " of " + s.settings.cycles;
+  $("#cycleDots").innerHTML = Array.from({ length: s.settings.cycles }, (_, i) => `<i class="${i < s.cycle - 1 || (s.phase !== "focus" && i === s.cycle - 1) ? "on" : ""}"></i>`).join("");
+  const st = s.settings;
+  $("#sFocus").value = st.focusMin; $("#sShort").value = st.shortBreakMin; $("#sLong").value = st.longBreakMin; $("#sCycles").value = st.cycles;
+  $("#sFadeIn").value = st.fadeInSec; $("#sFadeOut").value = st.fadeOutSec; $("#sAuto").checked = st.autoSound;
+  const stats = [["Focus sessions completed today", String(S.today.count)], ["Completed this run", String(s.completedFocus)], ["Envelope gain", Math.round(sessionEnvelope() * 100) + "%"]];
+  $("#sessionStats").innerHTML = stats.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+  $("#miniStats").innerHTML = stats.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+  $("#sessionLog").innerHTML = "<thead><tr><th>Time</th><th>Event</th></tr></thead><tbody>" + (S.log.length ? S.log.map((l) => `<tr><td class="mono">${esc(l.time)}</td><td>${esc(l.text)}</td></tr>`).join("") : '<tr><td class="muted" colspan="2">No session events yet.</td></tr>') + "</tbody>";
+  $("#stSession").textContent = "Session: " + label + " " + clock + (s.running ? "" : " (paused)");
+}
+
+function handleTransitions(events) {
+  for (const ev of events) {
+    if (ev.from === "focus") { S.today.count++; S.today.date = todayKey(); saveJSON(STORE.stats, S.today); logEvent("Focus session complete → " + C.PHASE_LABEL[ev.to]); }
+    else logEvent(C.PHASE_LABEL[ev.from] + " finished → Focus");
+    if (S.session.settings.autoSound && ev.from !== "focus" && !engine.playing) startPlayback();
+  }
+}
+
+/* ---------- scenes ---------- */
+function renderScenes() {
+  $("#sceneTable").innerHTML = "<thead><tr><th>Scene</th><th>Channels</th><th>Tier</th><th></th></tr></thead><tbody>" +
+    C.SCENES.map((sc) => { const locked = !sc.free && !isPro(); return `<tr><td>${esc(sc.name)}</td><td class="muted">${Object.keys(sc.levels).map((id) => C.CHANNELS.find((c) => c.id === id).name).join(", ")}</td><td>${sc.free ? "Free" : locked ? '<span class="pro-tag">Pro</span>' : "Pro · unlocked"}</td><td><div class="row-actions"><button type="button" class="small" data-scene="${sc.id}">Load</button></div></td></tr>`; }).join("") + "</tbody>";
+  $("#mySceneTable").innerHTML = S.scenes.length
+    ? "<thead><tr><th>Scene</th><th>Saved</th><th></th></tr></thead><tbody>" + S.scenes.map((sc, i) => `<tr><td>${esc(sc.name)}</td><td class="muted">${esc(sc.savedAt || "")}</td><td><div class="row-actions"><button type="button" class="small" data-myload="${i}">Load</button><button type="button" class="small" data-mydel="${i}">Delete</button></div></td></tr>`).join("") + "</tbody>"
+    : '<tbody><tr><td class="muted">No saved scenes yet.' + (isPro() ? "" : " Saving scenes is a Pro feature.") + "</td></tr></tbody>";
+  const sel = $("#sceneSelect");
+  sel.innerHTML = '<optgroup label="Built-in">' + C.SCENES.map((sc) => `<option value="b:${sc.id}">${esc(sc.name)}${sc.free || isPro() ? "" : " · Pro"}</option>`).join("") + "</optgroup>" +
+    (S.scenes.length ? '<optgroup label="My scenes">' + S.scenes.map((sc, i) => `<option value="m:${i}">${esc(sc.name)}</option>`).join("") + "</optgroup>" : "");
+}
+
+function loadScene(sc) {
+  if (!sc.free && sc.free !== undefined && !isPro()) { requirePro(sc.name + " scene"); return; }
+  S.mix = C.normalizeMix(sc.mix || C.mixFromScene(sc));
+  if (sc.session) { S.session = C.createSession(sc.session); }
+  S.sceneName = sc.name;
+  persist(); applyAudio(); renderAll();
+  toast("Loaded scene “" + sc.name + "”");
+}
+
+function download(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
+/* ---------- playback ---------- */
+async function startPlayback() {
+  await engine.play();
+  applyAudio();
+  $("#playBtn").textContent = "Stop";
+  $("#stState").textContent = "Playing";
+}
+function stopPlayback() {
+  engine.stop();
+  applyAudio();
+  $("#playBtn").textContent = "Play";
+  $("#stState").textContent = "Stopped";
+}
+
+function renderAll() {
+  $$("[data-pro-tag]").forEach((t) => { t.hidden = isPro(); });
+  renderStrips();
+  renderEq();
+  renderSession();
+  renderScenes();
+  $("#stScene").textContent = "Scene: " + S.sceneName;
+}
+
+function setView(v) {
+  if (!["console", "channel", "session", "scenes"].includes(v)) v = "console";
+  S.view = v;
+  $$(".views button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === v)));
+  $$(".view").forEach((s) => { s.hidden = s.id !== "view-" + v; });
+  if (location.hash !== "#" + v) history.replaceState(null, "", "#" + v);
+  renderAll();
+}
+function applyTheme(t) { document.documentElement.dataset.theme = t; $("#themeBtn").textContent = t === "dark" ? "Light" : "Dark"; try { localStorage.setItem(STORE.theme, t); } catch {} }
+
+function bind() {
+  $$(".views button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  $("#themeBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+  $("#playBtn").addEventListener("click", () => (engine.playing ? stopPlayback() : startPlayback()));
+
+  $("#strips").addEventListener("input", (e) => {
+    const f = e.target.dataset.fader, p = e.target.dataset.pan;
+    if (f) { S.mix.channels[f].level = +e.target.value; const strip = e.target.closest(".strip"); strip.querySelector(".lvl").textContent = pct(+e.target.value); }
+    if (p) { S.mix.channels[p].pan = +e.target.value; e.target.closest(".strip").querySelector(".pan-val").textContent = panText(+e.target.value); }
+    if (f || p) { persist(); applyAudio(); }
+  });
+  $("#strips").addEventListener("change", () => renderStrips());
+  $("#strips").addEventListener("click", (e) => {
+    const m = e.target.closest("[data-mute]"), s = e.target.closest("[data-solo]"), q = e.target.closest("[data-eq]");
+    const lockedStrip = e.target.closest(".strip.locked");
+    if (lockedStrip && !q) { requirePro(C.CHANNELS.find((c) => c.id === lockedStrip.dataset.ch).name); return; }
+    if (m) { const c = S.mix.channels[m.dataset.mute]; c.mute = !c.mute; }
+    if (s) {
+      if (!requirePro("Solo")) return;
+      const c = S.mix.channels[s.dataset.solo]; c.solo = !c.solo;
+    }
+    if (q) { S.eqChannel = q.dataset.eq; setView("channel"); return; }
+    if (m || s) { persist(); applyAudio(); renderStrips(); }
+  });
+  $("#masterFader").addEventListener("input", (e) => { S.mix.master = +e.target.value; S.masterMuted = false; $("#masterOut").textContent = pct(S.mix.master); persist(); applyAudio(); });
+  $("#clearSoloBtn").addEventListener("click", () => { for (const id of C.CHANNEL_IDS) { S.mix.channels[id].solo = false; S.mix.channels[id].mute = false; } persist(); applyAudio(); renderStrips(); });
+  $("#resetMixBtn").addEventListener("click", () => { S.mix = C.mixFromScene(C.SCENES[0]); S.sceneName = "Deep focus"; persist(); applyAudio(); renderAll(); });
+
+  $("#eqChannel").addEventListener("change", (e) => { S.eqChannel = e.target.value; renderEq(); });
+  for (const [id, key] of [["eqHpf", "hpf"], ["eqLpf", "lpf"], ["eqFreq", "eqFreq"], ["eqGain", "eqGain"], ["eqQ", "eqQ"], ["eqPan", "pan"]]) {
+    $("#" + id).addEventListener("input", (e) => { if (!isPro()) return; S.mix.channels[S.eqChannel][key] = +e.target.value; persist(); applyAudio(); renderEq(); });
+  }
+  $("#eqReset").addEventListener("click", () => { const c = S.mix.channels[S.eqChannel]; Object.assign(c, { hpf: 20, lpf: 20000, eqFreq: 1000, eqGain: 0, eqQ: 1 }); persist(); applyAudio(); renderEq(); });
+  $("#binCarrier").addEventListener("input", (e) => { if (!isPro()) return; S.mix.binaural.carrier = Math.min(900, Math.max(80, +e.target.value || 200)); persist(); applyAudio(); renderEq(); });
+  $("#binBeat").addEventListener("input", (e) => { if (!isPro()) return; S.mix.binaural.beat = Math.min(40, Math.max(0.5, +e.target.value || 10)); persist(); applyAudio(); renderEq(); });
+  $$("[data-beat]").forEach((b) => b.addEventListener("click", () => { if (!requirePro("Binaural focus")) return; S.mix.binaural.beat = +b.dataset.beat; persist(); applyAudio(); renderEq(); }));
+
+  const toggleSession = () => { S.session.running = !S.session.running; S.lastTick = performance.now(); if (S.session.running) { logEvent(C.PHASE_LABEL[S.session.phase] + " started"); if (S.session.settings.autoSound && S.session.phase === "focus" && !engine.playing) startPlayback(); } renderSession(); };
+  $("#sessionToggle").addEventListener("click", toggleSession);
+  $("#miniToggle").addEventListener("click", toggleSession);
+  const skip = () => { handleTransitions(C.skipPhase(S.session)); renderSession(); };
+  $("#sessionSkip").addEventListener("click", skip);
+  $("#miniSkip").addEventListener("click", skip);
+  $("#sessionReset").addEventListener("click", () => { S.session = C.createSession(S.session.settings); renderSession(); });
+  for (const [id, key] of [["sFocus", "focusMin"], ["sShort", "shortBreakMin"], ["sLong", "longBreakMin"], ["sCycles", "cycles"], ["sFadeIn", "fadeInSec"], ["sFadeOut", "fadeOutSec"]]) {
+    $("#" + id).addEventListener("change", (e) => {
+      const wasIdle = !S.session.running && S.session.remaining === C.phaseDuration(S.session);
+      S.session.settings = C.normalizeSession({ ...S.session.settings, [key]: e.target.value });
+      saveJSON(STORE.session, S.session.settings);
+      if (wasIdle) S.session.remaining = C.phaseDuration(S.session);
+      renderSession();
     });
-    row.querySelector('[data-role="volume"]').addEventListener("input", (e) => {
-      if (!isPro() && !FREE_LAYERS.has(s.id)) { unlock(s.name); syncLayers(); return; }
-      leavePreset();
-      state.mix[s.id].volume = Number(e.target.value);
-      if (state.mix[s.id].volume > 0 && !state.mix[s.id].on) state.mix[s.id].on = true;
-      state.presetId = null;
-      onMixChanged();
-    });
-    row.querySelector('[data-role="tone"]').addEventListener("input", (e) => {
-      if (!isPro()) { unlock("Tone controls"); syncLayers(); return; }
-      leavePreset();
-      state.mix[s.id].tone = Number(e.target.value);
-      state.presetId = null;
-      onMixChanged();
-    });
   }
-}
+  $("#sAuto").addEventListener("change", (e) => { S.session.settings.autoSound = e.target.checked; saveJSON(STORE.session, S.session.settings); });
 
-function syncLayers() {
-  for (const s of state.sounds) {
-    const row = document.querySelector(`.layer[data-id="${s.id}"]`);
-    const m = state.mix[s.id];
-    row.classList.toggle("on", m.on && m.volume > 0);
-    row.querySelector('[data-role="on"]').checked = m.on;
-    const lockedLayer = !isPro() && !FREE_LAYERS.has(s.id);
-    row.querySelector('[data-role="on"]').disabled = lockedLayer;
-    const vol = row.querySelector('[data-role="volume"]');
-    const tone = row.querySelector('[data-role="tone"]');
-    vol.value = m.volume;
-    tone.value = m.tone;
-    vol.disabled = lockedLayer;
-    tone.disabled = !isPro();
-    vol.style.setProperty("--fill", m.volume + "%");
-    tone.style.setProperty("--fill", m.tone + "%");
-    row.querySelector('[data-role="vol-out"]').textContent = m.volume + "%";
-    row.querySelector('[data-role="tone-out"]').textContent = m.tone + "%";
-  }
-}
-
-function applyToEngine() {
-  if (!state.engine || !state.engine.ctx) return;
-  for (const s of state.sounds) {
-    const ch = state.mix[s.id];
-    if (!isPro() && !FREE_LAYERS.has(s.id) && !presetFull) state.engine.setChannel(s.id, { ...ch, on: false });
-    else state.engine.setChannel(s.id, ch);
-  }
-}
-
-function renderBalance() {
-  const bar = $("#balance");
-  bar.innerHTML = "";
-  const byId = new Map(state.sounds.map((s) => [s.id, s]));
-  for (const part of mixBalance(state.mix)) {
-    const span = document.createElement("span");
-    span.style.width = (part.share * 100).toFixed(2) + "%";
-    span.style.background = byId.get(part.id).color;
-    span.title = byId.get(part.id).name;
-    bar.appendChild(span);
-  }
-  $("#mix-summary").textContent = describeMix(state.mix, state.sounds);
-}
-
-function renderPresets() {
-  for (const btn of document.querySelectorAll(".preset")) {
-    btn.classList.toggle("active", btn.dataset.id === state.presetId);
-    const locked = !isPro() && !FREE_PRESETS.has(btn.dataset.id);
-    btn.classList.toggle("cf-preset-locked", locked);
-    if (locked) btn.setAttribute("data-cf-locked", "1"); else btn.removeAttribute("data-cf-locked");
-    const t = btn.querySelector(".p-title");
-    const has = t && t.querySelector(".cf-lock-pill");
-    if (locked && t && !has) t.insertAdjacentHTML("beforeend", pill());
-    if (!locked && has) has.remove();
-  }
-}
-
-function updateHash() {
-  const hash = encodeMix(state.mix, state.presetId);
-  const url = location.pathname + location.search + hash;
-  history.replaceState(null, "", url);
-}
-
-// Editing a free-to-play preset turns off its Pro layers for free users.
-function leavePreset() {
-  if (!isPro() && presetFull) {
-    presetFull = false;
-    for (const s of state.sounds) if (!FREE_LAYERS.has(s.id)) state.mix[s.id].on = false;
-  }
-  fullMix = null;
-}
-
-// While locked, keep the full mix in memory and show/play only what the free tier allows.
-function holdFullMix() {
-  if (fullMix) return;
-  fullMix = JSON.parse(JSON.stringify(state.mix));
-  fullPresetId = state.presetId;
-}
-function applyFreeView() {
-  if (isPro() || presetFull) return;
-  let touched = false;
-  for (const s of state.sounds) if (!FREE_LAYERS.has(s.id) && state.mix[s.id] && state.mix[s.id].on) touched = true;
-  if (touched || (state.presetId && !FREE_PRESETS.has(state.presetId))) {
-    holdFullMix();
-    for (const s of state.sounds) if (!FREE_LAYERS.has(s.id)) state.mix[s.id].on = false;
-    if (state.presetId && !FREE_PRESETS.has(state.presetId)) state.presetId = null;
-  }
-}
-
-function onMixChanged() {
-  applyFreeView();
-  syncLayers();
-  renderBalance();
-  renderPresets();
-  applyToEngine();
-  if (!fullMix || isPro()) saveJSON(STORE.mix, { mix: state.mix, presetId: state.presetId });
-  else saveJSON(STORE.mix, { mix: fullMix, presetId: fullPresetId });
-  updateHash();
-}
-
-function buildPresets() {
-  const root = $("#presets");
-  root.innerHTML = "";
-  const byId = new Map(state.sounds.map((s) => [s.id, s]));
-  for (const p of state.presets) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "preset";
-    btn.dataset.id = p.id;
-    const dots = Object.keys(p.mix).map((id) => `<i style="background:${byId.get(id) ? byId.get(id).color : "#fff"}"></i>`).join("");
-    btn.innerHTML = `<span class="p-title"><span aria-hidden="true">${p.icon}</span>${p.name}</span><span class="p-desc">${p.description}</span><span class="p-dots">${dots}</span>`;
-    btn.addEventListener("click", async () => {
-      if (!isPro() && !FREE_PRESETS.has(p.id)) { unlock(p.name); return; }
-      state.mix = mixFromPreset(p, state.sounds);
-      presetFull = !isPro();
-      fullMix = null;
-      state.presetId = p.id;
-      onMixChanged();
-      if (!state.engine.playing) await startPlayback();
-      toast("Loaded " + p.name);
-    });
-    root.appendChild(btn);
-  }
-}
-
-function renderSaved() {
-  const wrap = $("#saved");
-  const list = $("#saved-list");
-  wrap.hidden = state.saved.length === 0;
-  list.innerHTML = "";
-  state.saved.forEach((item, i) => {
-    const li = document.createElement("li");
-    const load = document.createElement("button");
-    load.type = "button";
-    load.textContent = "★ " + item.name;
-    load.title = describeMix(item.mix, state.sounds);
-    load.addEventListener("click", async () => {
-      state.mix = normalizeMix(item.mix);
-      state.presetId = null;
-      onMixChanged();
-      if (!state.engine.playing) await startPlayback();
-    });
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "del";
-    del.textContent = "✕";
-    del.setAttribute("aria-label", "Delete " + item.name);
-    del.addEventListener("click", () => {
-      state.saved.splice(i, 1);
-      saveJSON(STORE.saved, state.saved);
-      renderSaved();
-    });
-    li.append(load, del);
-    list.appendChild(li);
+  $("#sceneSelect").addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (v.startsWith("b:")) loadScene(C.SCENES.find((s) => s.id === v.slice(2)));
+    else if (v.startsWith("m:")) { if (!requirePro("Saved scenes")) return; loadScene(S.scenes[+v.slice(2)]); }
+  });
+  $("#sceneTable").addEventListener("click", (e) => { const b = e.target.closest("[data-scene]"); if (b) loadScene(C.SCENES.find((s) => s.id === b.dataset.scene)); });
+  $("#mySceneTable").addEventListener("click", (e) => {
+    const l = e.target.closest("[data-myload]"), d = e.target.closest("[data-mydel]");
+    if (l) { if (!requirePro("Saved scenes")) return; loadScene(S.scenes[+l.dataset.myload]); }
+    if (d) { S.scenes.splice(+d.dataset.mydel, 1); saveJSON(STORE.scenes, S.scenes); renderScenes(); }
+  });
+  $("#saveSceneBtn").addEventListener("click", () => {
+    if (!requirePro("Saved scenes")) return;
+    const name = (S.sceneName || "My scene") + " " + (S.scenes.length + 1);
+    S.scenes.push({ name, mix: C.normalizeMix(S.mix), session: S.session.settings, free: true, savedAt: new Date().toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) });
+    saveJSON(STORE.scenes, S.scenes); renderScenes(); toast("Saved scene “" + name + "”");
+  });
+  $("#exportSceneBtn").addEventListener("click", () => { if (!requirePro("Scene JSON export")) return; download("soundscape-scene.json", C.exportPresetJson(S.sceneName, S.mix, S.session.settings), "application/json"); toast("Scene exported"); });
+  $("#importSceneBtn").addEventListener("click", () => { if (!requirePro("Scene JSON import")) return; $("#sceneFile").click(); });
+  $("#sceneFile").addEventListener("change", async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try { const r = C.importPresetJson(await f.text()); S.mix = r.mix; S.sceneName = r.name; if (r.session) S.session = C.createSession(r.session); persist(); applyAudio(); renderAll(); toast("Imported “" + r.name + "”"); }
+    catch { toast("That file is not a valid scene JSON."); }
+    e.target.value = "";
+  });
+  document.addEventListener("click", (e) => { const u = e.target.closest("[data-unlock]"); if (u) requirePro(u.dataset.unlock); });
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input, select, textarea")) return;
+    if (e.code === "Space") { e.preventDefault(); engine.playing ? stopPlayback() : startPlayback(); }
+    else if (e.key.toLowerCase() === "m") { S.masterMuted = !S.masterMuted; applyAudio(); toast(S.masterMuted ? "Master muted" : "Master unmuted"); }
+    else if (["1", "2", "3", "4"].includes(e.key)) setView(["console", "channel", "session", "scenes"][+e.key - 1]);
+    else if (e.key.toLowerCase() === "t") applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   });
 }
 
-function normalizeMix(raw) {
-  const mix = emptyMix(state.sounds);
-  for (const s of state.sounds) {
-    if (raw && raw[s.id]) {
-      mix[s.id] = {
-        on: !!raw[s.id].on,
-        volume: Math.max(0, Math.min(100, Number(raw[s.id].volume) || 0)),
-        tone: Math.max(0, Math.min(100, Number(raw[s.id].tone) || 0)),
-      };
-    }
+function loop(now) {
+  if (S.session.running) {
+    const dt = Math.min(5, (now - S.lastTick) / 1000);
+    handleTransitions(C.tickSession(S.session, dt));
   }
-  return mix;
+  S.lastTick = now;
+  engine.setSessionGain(sessionEnvelope());
+  if (S.view === "console") { drawSpectrum(); drawMeters(); }
+  if (Math.floor(now / 250) !== loop.lastQuarter) { loop.lastQuarter = Math.floor(now / 250); renderSession(); }
+  requestAnimationFrame(loop);
 }
 
-function buildNotes() {
-  const root = $("#sound-notes");
-  root.innerHTML = state.sounds
-    .map((s) => `<div class="note" style="--c:${s.color}"><strong>${s.icon} ${s.name}</strong><p>${s.synthesis}</p></div>`)
-    .join("");
-}
-
-// ---------------------------------------------------------------- playback
-
-async function startPlayback() {
-  if (!state.engine.supported) {
-    toast("Web Audio is not supported in this browser.");
-    return;
-  }
-  await state.engine.start();
-  state.engine.setMaster(state.master);
-  applyToEngine();
-  updatePlayButton();
-}
-
-async function stopPlayback() {
-  await state.engine.stop();
-  updatePlayButton();
-}
-
-function updatePlayButton() {
-  const playing = state.engine && state.engine.playing;
-  $("#play-toggle").setAttribute("aria-pressed", String(!!playing));
-  $("#play-label").textContent = playing ? "Pause mix" : "Play mix";
-  $("#play-toggle .play-icon").textContent = playing ? "❚❚" : "▶";
-}
-
-// -------------------------------------------------------------- visualizer
-
-function startVisualizer() {
-  const canvas = $("#visualizer");
-  const ctx2d = canvas.getContext("2d");
-  let freq = new Uint8Array(1024);
-  let wave = new Uint8Array(2048);
-  const stars = Array.from({ length: 60 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 1.4 + 0.3, p: Math.random() * 6 }));
-
-  function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-  }
-  resize();
-  window.addEventListener("resize", resize);
-
-  function frame(t) {
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx2d.clearRect(0, 0, w, h);
-    const g = ctx2d.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, "#0a0f26");
-    g.addColorStop(1, "#141d47");
-    ctx2d.fillStyle = g;
-    ctx2d.fillRect(0, 0, w, h);
-
-    const playing = state.engine && state.engine.playing;
-    const active = activeSounds(state.mix);
-    const energy = playing ? active.reduce((s, id) => s + state.mix[id].volume, 0) / 300 : 0;
-
-    for (const s of stars) {
-      const tw = 0.4 + 0.6 * Math.abs(Math.sin(t / 1500 + s.p));
-      ctx2d.fillStyle = `rgba(200, 210, 255, ${0.25 * tw})`;
-      ctx2d.beginPath();
-      ctx2d.arc(s.x * w, s.y * h * 0.7, s.r * (w / 960 + 0.5), 0, Math.PI * 2);
-      ctx2d.fill();
-    }
-
-    if (state.engine && state.engine.ctx) {
-      if (freq.length !== state.engine.frequencyBinCount) {
-        freq = new Uint8Array(state.engine.frequencyBinCount);
-        wave = new Uint8Array(state.engine.frequencyBinCount * 2);
-      }
-      state.engine.getSpectrum(freq);
-      state.engine.getWaveform(wave);
-    }
-
-    // Log-spaced spectrum bars.
-    const bars = Math.max(32, Math.min(96, Math.floor(w / 14)));
-    const gap = w / bars * 0.25;
-    const bw = w / bars - gap;
-    const maxBin = Math.floor(freq.length * 0.6);
-    for (let i = 0; i < bars; i++) {
-      const a = Math.floor(Math.pow(i / bars, 1.8) * maxBin);
-      const b = Math.max(a + 1, Math.floor(Math.pow((i + 1) / bars, 1.8) * maxBin));
-      let v = 0;
-      for (let k = a; k < b; k++) v = Math.max(v, freq[k]);
-      let level = playing ? v / 255 : 0;
-      if (!playing || !state.engine.ctx) {
-        level = 0.04 + 0.03 * Math.abs(Math.sin(t / 900 + i * 0.3));
-      } else if (level < 0.02 && energy > 0) {
-        level = 0.03 + 0.04 * Math.abs(Math.sin(t / 600 + i * 0.45)) * Math.min(1, energy);
-      }
-      const bh = Math.max(2, level * h * 0.82);
-      const x = i * (bw + gap) + gap / 2;
-      const grad = ctx2d.createLinearGradient(0, h, 0, h - bh);
-      const hue = 200 + (i / bars) * 110;
-      grad.addColorStop(0, `hsla(${hue}, 85%, 60%, 0.9)`);
-      grad.addColorStop(1, `hsla(${hue + 40}, 90%, 72%, 0.95)`);
-      ctx2d.fillStyle = grad;
-      ctx2d.beginPath();
-      ctx2d.roundRect ? ctx2d.roundRect(x, h - bh, bw, bh, bw / 2) : ctx2d.rect(x, h - bh, bw, bh);
-      ctx2d.fill();
-    }
-
-    // Waveform line.
-    ctx2d.lineWidth = Math.max(1.5, w / 600);
-    ctx2d.strokeStyle = "rgba(255, 255, 255, 0.75)";
-    ctx2d.beginPath();
-    const step = Math.max(1, Math.floor(wave.length / w));
-    for (let x = 0; x < w; x++) {
-      const idx = Math.min(wave.length - 1, x * step);
-      let v = (wave[idx] - 128) / 128;
-      if (!playing) v = 0;
-      const y = h * 0.42 + v * h * 0.3;
-      if (x === 0) ctx2d.moveTo(x, y); else ctx2d.lineTo(x, y);
-    }
-    ctx2d.stroke();
-
-    if (!playing) {
-      ctx2d.fillStyle = "rgba(230, 233, 255, 0.7)";
-      ctx2d.font = `${Math.round(h / 12)}px system-ui, sans-serif`;
-      ctx2d.textAlign = "center";
-      ctx2d.fillText(active.length ? "Press Play mix to listen" : "Choose a preset or switch on a layer", w / 2, h * 0.2);
-    }
-    requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
-}
-
-// ------------------------------------------------------------------- timer
-
-function buildTimerUI() {
-  const tabs = $("#mode-tabs");
-  tabs.innerHTML = "";
-  for (const m of state.timerData.modes) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.dataset.mode = m.id;
-    b.setAttribute("role", "tab");
-    b.textContent = m.label;
-    b.addEventListener("click", () => {
-      stopTimerLoop();
-      state.timer = setMode(state.timer, m.id);
-      renderTimer();
-    });
-    tabs.appendChild(b);
-  }
-  const grid = $("#duration-inputs");
-  grid.innerHTML = "";
-  for (const m of state.timerData.modes) {
-    const label = document.createElement("label");
-    label.textContent = m.label + " (minutes)";
-    label.htmlFor = "dur-" + m.id;
-    const input = document.createElement("input");
-    input.type = "number";
-    input.id = "dur-" + m.id;
-    input.min = state.timerData.limits.minMinutes;
-    input.max = state.timerData.limits.maxMinutes;
-    input.value = state.timer.durations[m.id];
-    input.addEventListener("change", () => {
-      state.timer = setDuration(state.timer, m.id, input.value, state.timerData.limits);
-      input.value = state.timer.durations[m.id];
-      saveJSON(STORE.durations, state.timer.durations);
-      renderTimer();
-    });
-    grid.append(label, input);
-  }
-}
-
-function renderTimer() {
-  const t = state.timer;
-  $("#timer-clock").textContent = formatClock(t.remaining);
-  const mode = state.timerData.modes.find((m) => m.id === t.mode);
-  $("#timer-mode").textContent = mode ? mode.label : t.mode;
-  $("#timer-toggle").textContent = t.running ? "Pause" : "Start";
-  for (const b of document.querySelectorAll("#mode-tabs button")) b.classList.toggle("active", b.dataset.mode === t.mode);
-  const ring = $("#ring-fg");
-  const c = 2 * Math.PI * 88;
-  ring.style.strokeDasharray = String(c);
-  ring.style.strokeDashoffset = String(c * (1 - timerProgress(t)));
-  ring.style.stroke = t.mode === "focus" ? "#2dd4bf" : "#fbbf24";
-  document.title = (t.running ? formatClock(t.remaining) + " · " : "") + "Soundscape Mixer — Ambient Sound & Focus Studio";
-
-  const dots = $("#session-dots");
-  dots.innerHTML = "";
-  const shown = Math.max(4, Math.ceil(state.sessionsToday / 4) * 4);
-  for (let i = 0; i < Math.min(shown, 16); i++) {
-    const d = document.createElement("i");
-    if (i < state.sessionsToday) d.className = "done";
-    dots.appendChild(d);
-  }
-  if (state.sessionsToday > 16) dots.insertAdjacentHTML("beforeend", `<span class="muted small">+${state.sessionsToday - 16}</span>`);
-}
-
-function startTimerLoop() {
-  stopTimerLoop();
-  state.timer = { ...state.timer, running: true };
-  let last = Date.now();
-  state.timerHandle = setInterval(() => {
-    const now = Date.now();
-    const elapsed = (now - last) / 1000;
-    last = now;
-    const res = tickTimer(state.timer, elapsed);
-    state.timer = res.timer;
-    if (res.finished) {
-      stopTimerLoop();
-      onTimerFinished(res.finished);
-    }
-    renderTimer();
-  }, 250);
-  renderTimer();
-}
-
-function stopTimerLoop() {
-  clearInterval(state.timerHandle);
-  state.timerHandle = null;
-  state.timer = { ...state.timer, running: false };
-}
-
-async function onTimerFinished(finished) {
-  if (state.engine.ctx) state.engine.chime();
-  const auto = $("#auto-sound").checked;
-  if (finished === "focus") {
-    state.sessionsToday += 1;
-    saveJSON(STORE.sessions, { date: new Date().toDateString(), count: state.sessionsToday });
-    toast("Focus session complete. Time for a break.");
-    if (auto && state.engine.playing) await stopPlayback();
-  } else {
-    toast("Break over. Back to focus.");
-    if (auto && !state.engine.playing && activeSounds(state.mix).length) await startPlayback();
-  }
-}
-
-// ------------------------------------------------------------- sleep timer
-
-function setSleepTimer(minutes) {
-  clearInterval(state.sleepHandle);
-  const status = $("#sleep-status");
-  if (!minutes) {
-    state.sleepEnd = 0;
-    status.textContent = "";
-    return;
-  }
-  state.sleepEnd = Date.now() + minutes * 60000;
-  state.sleepHandle = setInterval(async () => {
-    const left = state.sleepEnd - Date.now();
-    if (left <= 0) {
-      clearInterval(state.sleepHandle);
-      status.textContent = "";
-      $("#sleep-timer").value = "0";
-      if (state.engine.playing) {
-        state.engine.fadeOut(8, async () => {
-          await stopPlayback();
-          state.engine.setMaster(state.master);
-        });
-      }
-      toast("Sleep timer finished.");
-      return;
-    }
-    status.textContent = "Stops in " + formatClock(left / 1000);
-  }, 1000);
-}
-
-// Re-render everything when Pro is unlocked or cleared.
-function onProChange(unlocked) {
-  if (unlocked) {
-    if (fullMix) {
-      state.mix = normalizeMix(fullMix);
-      state.presetId = fullPresetId;
-      fullMix = null;
-    }
-    presetFull = false;
-  } else {
-    presetFull = false;
-    if (state.timer && state.timer.running) stopTimerLoop();
-    setSleepTimer(0);
-    $("#sleep-timer").value = "0";
-  }
-  renderLayers();
-  buildPresets();
-  renderSaved();
-  applyGating();
-  onMixChanged();
-  renderTimer();
-}
-
-// Show or hide lock pills and overlays for Pro-only controls.
-function applyGating() {
-  const locked = !isPro();
-  for (const id of ["share-btn", "save-btn"]) {
-    const b = $("#" + id);
-    if (gate) gate.markTab(b, locked);
-    if (locked) b.setAttribute("data-cf-locked", "1"); else b.removeAttribute("data-cf-locked");
-    b.setAttribute("data-cf-feature", id === "share-btn" ? "Shareable mix links" : "Saved mixes");
-  }
-  const sleep = $("#sleep-timer");
-  const sleepLabel = document.querySelector('label[for="sleep-timer"]');
-  if (gate && sleepLabel) gate.markTab(sleepLabel, locked);
-  sleep.setAttribute("aria-disabled", String(locked));
-
-  const canvas = $("#visualizer");
-  let vw = $("#viz-wrap");
-  if (!vw) {
-    vw = document.createElement("div");
-    vw.id = "viz-wrap";
-    vw.style.position = "relative";
-    canvas.parentNode.insertBefore(vw, canvas);
-    vw.appendChild(canvas);
-  }
-  if (gate) {
-    if (locked) gate.overlay(vw, "Master Visualizer", "Live frequency spectrum and waveform of your mix.");
-    else gate.removeOverlay(vw);
-  }
-  const stageTitle = $("#stage-title");
-  if (gate) gate.markTab(stageTitle, locked);
-
-  const timerCard = document.querySelector(".timer-card");
-  if (gate) {
-    if (locked) gate.overlay(timerCard, "Pomodoro Focus Timer", "Focus and break sessions with a progress ring and daily session count.");
-    else gate.removeOverlay(timerCard);
-  }
-  const savedWrap = $("#saved");
-  if (gate) {
-    if (locked && state.saved.length) gate.overlay(savedWrap, "Saved mixes", "Load and manage the mixes you saved.");
-    else gate.removeOverlay(savedWrap);
-  }
-}
-
-// -------------------------------------------------------------------- init
-
-async function init() {
-  let data;
-  try {
-    data = await loadData();
-  } catch (err) {
-    $("#data-badge").textContent = "Data failed to load";
-    return;
-  }
-  state.sounds = data.sounds;
-  state.presets = data.presets;
-  state.timerData = data.timerData;
-  state.engine = new SoundscapeEngine(state.sounds);
-  state.master = Number(loadJSON(STORE.master, 80)) || 80;
-  state.saved = loadJSON(STORE.saved, []);
-  const sess = loadJSON(STORE.sessions, null);
-  state.sessionsToday = sess && sess.date === new Date().toDateString() ? sess.count : 0;
-
-  const fromHash = decodeMix(location.hash, state.sounds);
-  const stored = loadJSON(STORE.mix, null);
-  if (fromHash) {
-    state.mix = fromHash.mix;
-    state.presetId = fromHash.presetId;
-  } else if (stored && stored.mix) {
-    state.mix = normalizeMix(stored.mix);
-    state.presetId = stored.presetId || null;
-  } else {
-    const first = state.presets.find((p) => p.id === "rainy-cafe") || state.presets[0];
-    state.mix = mixFromPreset(first, state.sounds);
-    state.presetId = first.id;
-  }
-
-  state.timer = createTimer(state.timerData, loadJSON(STORE.durations, null));
-
+function init() {
   if (window.ClayFolksPro && window.ClayFolksProConfig) {
     const cfg = window.ClayFolksProConfig;
-    pro = window.ClayFolksPro.init({
-      app: cfg.slug, buyAppUrl: cfg.buyAppUrl, buyAllUrl: cfg.buyAllUrl,
-      freeLabel: "Free · Rain & Brown noise",
-      onChange: function (st) { onProChange(st.unlocked); }
-    });
+    pro = window.ClayFolksPro.init({ app: cfg.slug, buyAppUrl: cfg.buyAppUrl, buyAllUrl: cfg.buyAllUrl, mount: "#pro-slot", freeLabel: "Free Tier · 4 channels", onChange: () => { applyAudio(); renderAll(); } });
   }
-  document.addEventListener("click", function (e) {
-    const el = e.target.closest && e.target.closest("[data-cf-locked]");
-    if (el && !isPro()) { e.preventDefault(); e.stopPropagation(); unlock(el.getAttribute("data-cf-feature") || "This"); }
-  }, true);
-  if (!isPro() && !fromHash && !(stored && stored.mix)) {
-    const df = state.presets.find((p) => p.id === "deep-focus");
-    if (df) { state.mix = mixFromPreset(df, state.sounds); state.presetId = df.id; presetFull = true; }
-  }
-  if (!isPro() && fromHash && state.presetId && FREE_PRESETS.has(state.presetId)) presetFull = true;
-  applyFreeView();
-
-  renderLayers();
-  buildPresets();
-  buildNotes();
-  renderSaved();
-  buildTimerUI();
-  renderTimer();
-  $("#master-volume").value = state.master;
-  $("#master-value").textContent = state.master + "%";
-  $("#master-volume").style.setProperty("--fill", state.master + "%");
-  applyGating();
-  onMixChanged();
-  startVisualizer();
-
-  $("#play-toggle").addEventListener("click", async () => {
-    if (state.engine.playing) await stopPlayback();
-    else await startPlayback();
-  });
-
-  $("#master-volume").addEventListener("input", (e) => {
-    state.master = Number(e.target.value);
-    $("#master-value").textContent = state.master + "%";
-    e.target.style.setProperty("--fill", state.master + "%");
-    state.engine.setMaster(state.master);
-    saveJSON(STORE.master, state.master);
-  });
-
-  $("#sleep-timer").addEventListener("change", (e) => {
-    if (!isPro()) { e.target.value = "0"; unlock("Sleep timer"); return; }
-    setSleepTimer(Number(e.target.value));
-  });
-
-  $("#share-btn").addEventListener("click", async () => {
-    if (!isPro()) { unlock("Shareable mix links"); return; }
-    const hash = encodeMix(state.mix, state.presetId);
-    if (!hash) { toast("Switch on at least one layer first."); return; }
-    const link = location.origin + location.pathname + location.search + hash;
-    try {
-      await navigator.clipboard.writeText(link);
-      toast("Mix link copied.");
-    } catch {
-      window.prompt("Copy this mix link:", link);
-    }
-  });
-
-  $("#save-btn").addEventListener("click", () => {
-    if (!isPro()) { unlock("Saved mixes"); return; }
-    if (!activeSounds(state.mix).length) { toast("Switch on at least one layer first."); return; }
-    const preset = state.presets.find((p) => p.id === state.presetId);
-    const name = window.prompt("Name this mix:", preset ? preset.name + " (my tweak)" : "My mix " + (state.saved.length + 1));
-    if (!name) return;
-    state.saved.push({ name: name.slice(0, 40), mix: JSON.parse(JSON.stringify(state.mix)) });
-    saveJSON(STORE.saved, state.saved);
-    renderSaved();
-    toast("Mix saved.");
-  });
-
-  $("#clear-btn").addEventListener("click", () => {
-    state.mix = emptyMix(state.sounds);
-    state.presetId = null;
-    presetFull = false;
-    fullMix = null;
-    onMixChanged();
-  });
-
-  $("#timer-toggle").addEventListener("click", async () => {
-    if (state.timer.running) {
-      stopTimerLoop();
-      renderTimer();
-    } else {
-      startTimerLoop();
-      if ($("#auto-sound").checked && state.timer.mode === "focus" && !state.engine.playing) await startPlayback();
-    }
-  });
-  $("#timer-reset").addEventListener("click", () => {
-    stopTimerLoop();
-    state.timer = resetTimer(state.timer);
-    renderTimer();
-  });
-  $("#timer-skip").addEventListener("click", async () => {
-    stopTimerLoop();
-    const finished = state.timer.mode;
-    const res = tickTimer({ ...state.timer, running: true, remaining: 0.0001 }, 1);
-    state.timer = res.timer;
-    await onTimerFinished(finished);
-    renderTimer();
-  });
-
-  window.addEventListener("hashchange", () => {
-    const decoded = decodeMix(location.hash, state.sounds);
-    if (decoded) {
-      state.mix = decoded.mix;
-      state.presetId = decoded.presetId;
-      presetFull = false;
-      fullMix = null;
-      applyFreeView();
-      syncLayers();
-      renderBalance();
-      renderPresets();
-      applyToEngine();
-    }
-  });
-
-  document.addEventListener("keydown", async (e) => {
-    if (e.code === "Space" && !["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) {
-      e.preventDefault();
-      if (state.engine.playing) await stopPlayback(); else await startPlayback();
-    }
-  });
-
-  if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
-  }
+  applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+  $("#eqChannel").innerHTML = C.CHANNELS.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  bind();
+  setView(location.hash.replace("#", "") || "console");
+  S.lastTick = performance.now();
+  requestAnimationFrame(loop);
+  if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
 }
-
 init();
-
-// ---------- v2 Morph, JSON Export, Shortcuts & Glow ----------
-(function wireSmV2() {
-  const playBtn = document.getElementById("play-toggle");
-  if (playBtn) {
-    const syncGlow = () => document.body.classList.toggle("is-playing", playBtn.getAttribute("aria-pressed") === "true");
-    new MutationObserver(syncGlow).observe(playBtn, { attributes: true, attributeFilter: ["aria-pressed"] });
-    syncGlow();
-  }
-  const morphBtn = document.getElementById("morph-toggle");
-  if (morphBtn) morphBtn.addEventListener("click", () => {
-    const on = morphBtn.getAttribute("aria-pressed") !== "true";
-    morphBtn.setAttribute("aria-pressed", String(on));
-    morphBtn.textContent = on ? "〰 Morph: On" : "〰 Morph: Off";
-  });
-  const expBtn = document.getElementById("export-json-btn");
-  if (expBtn) expBtn.addEventListener("click", () => {
-    const levels = {};
-    document.querySelectorAll('input[type="range"][data-sound]').forEach(el => {
-      levels[el.getAttribute("data-sound")] = Number(el.value) || 0;
-    });
-    const master = Number(document.getElementById("master-volume")?.value || 80);
-    const json = exportMixJson("Soundscape Mix", levels, master);
-    const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = "soundscape-mix.json";
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT")) return;
-    if (e.code === "Space" && playBtn) { e.preventDefault(); playBtn.click(); }
-    else if ((e.key === "m" || e.key === "M")) {
-      const mv = document.getElementById("master-volume");
-      if (mv) {
-        if (Number(mv.value) > 0) { mv.dataset.prev = mv.value; mv.value = "0"; }
-        else { mv.value = mv.dataset.prev || "80"; }
-        mv.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    }
-  });
-})();

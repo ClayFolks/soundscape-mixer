@@ -1,11 +1,13 @@
 /* Soundscape Mixer service worker: app shell cache-first, JSON data network-first. */
-const VERSION = "soundscape-mixer-v2";
+const VERSION = "soundscape-mixer-v3";
 const SHELL = [
   "./",
   "index.html",
   "css/styles.css",
   "js/mix.js",
   "js/audio.js",
+  "js/console-core.js",
+  "js/console-engine.js",
   "js/app.js",
   "js/pro-gate.js",
   "data/sounds.json",

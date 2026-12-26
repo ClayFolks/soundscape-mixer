@@ -3,7 +3,7 @@
     "name": "Soundscape Mixer",
     "slug": "soundscape-mixer",
     "version": "1.0.0",
-    "description": "Ambient focus studio with layered sound mixes, curated presets, a Pomodoro timer, and shareable mix links. Made by Farbod Yekta.",
+    "description": "Acoustic Focus & Ambient Sound Engineering Console: procedural noise and environment synthesis, channel EQ, spectrum analyzer, and deep-work session timer. Made by Farbod Yekta.",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
